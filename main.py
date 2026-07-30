@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 import anthropic
@@ -17,6 +18,7 @@ CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 CLAUDE_SYSTEM_PROMPT = (Path(__file__).resolve().parent / "system_prompt.txt").read_text(encoding="utf-8")
 
 HANDOFF_MARKER = "[HANDOFF]"
+BOOKING_PATTERN = re.compile(r"\[BOOKING_CONFIRMED:([^\]]*)\]")
 
 print("WHATSAPP_TOKEN length:", len(os.getenv("WHATSAPP_TOKEN") or ""))
 
@@ -52,6 +54,23 @@ def format_lead_notification(sender: str, history: list) -> str:
         speaker = "Customer" if turn["role"] == "user" else "Bot"
         lines.append(f"{speaker}: {turn['content']}")
     return "\n".join(lines)
+
+
+def parse_booking(raw: str) -> dict:
+    fields = {}
+    for part in raw.split(","):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            fields[key.strip().lower()] = value.strip()
+    return fields
+
+
+def format_booking_notification(booking: dict) -> str:
+    return (
+        f"📅 New booking: {booking.get('name', '')} - "
+        f"{booking.get('service', '')} with {booking.get('day', '')} "
+        f"at {booking.get('time', '')}. Phone: {booking.get('phone', '')}"
+    )
 
 
 def ask_claude(messages: list) -> str:
@@ -107,6 +126,11 @@ async def receive_webhook(request: Request):
                 history.append({"role": "user", "content": text})
 
                 reply = ask_claude(history)
+
+                booking_match = BOOKING_PATTERN.search(reply)
+                if booking_match:
+                    reply = BOOKING_PATTERN.sub("", reply).strip()
+
                 if HANDOFF_MARKER in reply:
                     reply = reply.replace(HANDOFF_MARKER, "").strip()
                     history.append({"role": "assistant", "content": reply})
@@ -120,5 +144,13 @@ async def receive_webhook(request: Request):
                 else:
                     history.append({"role": "assistant", "content": reply})
                     send_message(sender, reply)
+
+                if booking_match:
+                    booking = parse_booking(booking_match.group(1))
+                    print(f"BOOKING CONFIRMED: {sender} -> {booking}")
+
+                    my_number = os.getenv("MY_NOTIFICATION_NUMBER")
+                    if my_number:
+                        send_message(my_number, format_booking_notification(booking))
 
     return Response(status_code=200)
